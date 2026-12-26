@@ -5,14 +5,15 @@ The voice comes from Qwen3-TTS (Apache 2.0) cloning ref/natural_ref.wav, a 15-se
 SYNTHETIC reference that Qwen3-TTS VoiceDesign made from a text description (no real
 person was recorded or cloned). It is NOT ElevenLabs' "Daniel" voice.
 
-Approved sound: "7C" (VOICE OVER project, 2026-12-26).
+Approved sound: "9" = 7C voice + a breath between ideas (8A) + warm studio sound (8B)
+(VOICE OVER project, 2026-12-26).
 
 Usage:
   python voiceover.py script.txt out.mp3 [--seed 9] [--speed 1.0] [--no-check]
 
 Script rules:
-  - write normally; the voice reads a whole paragraph in one go, which keeps it natural
-  - blank line = new paragraph (a short breath pause between ideas)
+  - write normally; the voice reads one or two sentences per take, with a short breath between ideas
+  - blank line = new paragraph (a slightly longer breath)
   - [pause] or [pause 1.2] = an extra pause right there
   - "..." inside a sentence = a short beat
 """
@@ -29,11 +30,16 @@ REF_TEXT = ("Okay, so... here's the funny thing about the sea. Hmm. Everyone thi
 MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 TEMPERATURE = 1.0      # approved 7C setting
 SEED = 9               # approved 7C take
-CHUNK = 520            # characters per take; a paragraph up to this length is read in one go
-PARA_GAP = 0.55        # seconds between paragraphs
+CHUNK = 170            # one take = up to 2 sentences and about this many characters (approved "8A")
+MAX_SENTS = 2
+GAPS = (0.42, 0.5, 0.45, 0.4, 0.48)   # breath between takes, varied so it never sounds metronomic
+PARA_GAP = 0.6         # seconds between paragraphs
 THRESHOLD = 0.93       # Whisper check: re-take a chunk below this similarity
 TRIES = 3
 
+# warm studio sound (approved "8B")
+WARM = ["highpass=f=60", "lowshelf=f=120:g=2.5", "equalizer=f=3200:t=q:w=1:g=-2", "deesser=i=0.4",
+        "acompressor=threshold=-22dB:ratio=2.2:attack=15:release=180", "loudnorm=I=-16:TP=-1.5"]
 PAUSE_RE = re.compile(r"\[pause(?:\s+([\d.]+))?\]", re.I)
 SENT_RE = re.compile(r'.+?(?:(?<!\.)[.!?]+["\')]*(?=\s|$)|$)')
 
@@ -58,15 +64,15 @@ def split_script(text):
                 if out:
                     out[-1][1] += float(m.group(1)) if m.group(1) else 0.8
                 continue
-            cur = ""
+            cur, n = "", 0
             for s in [s.strip() for s in SENT_RE.findall(tok) if s.strip()]:
-                if cur and len(cur) + len(s) + 1 > CHUNK:
-                    out.append([cur, 0.35])
-                    cur = s
+                if cur and (n >= MAX_SENTS or len(cur) + len(s) + 1 > CHUNK):
+                    out.append([cur, GAPS[len(out) % len(GAPS)]])
+                    cur, n = s, 1
                 else:
-                    cur = (cur + " " + s).strip()
+                    cur, n = (cur + " " + s).strip(), n + 1
             if cur:
-                out.append([cur, 0.35])
+                out.append([cur, GAPS[len(out) % len(GAPS)]])
         if out:
             out[-1][1] = max(out[-1][1], PARA_GAP)
     if out:
@@ -137,8 +143,7 @@ def main():
         af = []
         if abs(a.speed - 1.0) > 0.001:
             af.append(f"atempo={max(0.5, min(2.0, a.speed)):.3f}")
-        af += ["highpass=f=60", "acompressor=threshold=-20dB:ratio=2:attack=20:release=200",
-               "loudnorm=I=-16:TP=-1.5"]
+        af += WARM
         ff = "ffmpeg"
         try:
             import imageio_ffmpeg
@@ -146,7 +151,10 @@ def main():
         except Exception:
             pass
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-        subprocess.run([ff, "-y", "-loglevel", "error", "-i", wav, "-af", ",".join(af),
+        # a faint low room tone under the voice, so pauses never sound like digital silence ("8B")
+        fc = (f"anoisesrc=color=brown:amplitude=0.0015:r={sr},lowpass=f=800[n];"
+              f"[0][n]amix=inputs=2:duration=first:normalize=0," + ",".join(af))
+        subprocess.run([ff, "-y", "-loglevel", "error", "-i", wav, "-filter_complex", fc,
                         "-ar", "44100", "-ac", "1", "-b:a", "192k", a.out], check=True)
     print(f"done: {a.out} ({time.time() - t0:.0f}s)", flush=True)
 
