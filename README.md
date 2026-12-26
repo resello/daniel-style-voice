@@ -1,14 +1,16 @@
 # Daniel-style voiceover (free)
 
-A calm, deep British narrator voice made with [Chatterbox](https://github.com/resemble-ai/chatterbox) (MIT).
-`ref/daniel_style_ref.wav` is a 14-second **synthetic** reference made with free TTS models; no real
-person was recorded or cloned, and this is not ElevenLabs' "Daniel" voice.
+A warm, deep, natural-sounding British narrator voice made with
+[Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) (Apache 2.0). `ref/natural_ref.wav` is a 15-second
+**synthetic** reference that Qwen3-TTS VoiceDesign made from a text description; no real person was
+recorded or cloned, and this is not ElevenLabs' "Daniel" voice.
 
 ```bash
-bash setup.sh                       # once (~3 GB of downloads, needs pypi + huggingface.co)
-venv/bin/python voiceover.py script.txt out.mp3                 # light style (default, approved)
-venv/bin/python voiceover.py script.txt out.mp3 --style serious # serious / dramatic
+bash setup.sh                                   # once (~5 GB of downloads, needs pypi + huggingface.co)
+venv/bin/python voiceover.py script.txt out.mp3 # approved "7C" voice
 ```
 
-Script rules: one line per take, blank line = paragraph pause, `[pause 1.2]` = extra pause,
-`...` = a short beat, `[chuckle]` (light style only, at most one, at the end of a punchline).
+Script rules: each paragraph is read in one natural take (blank line = new paragraph and a short
+breath), `[pause 1.2]` = extra pause, `...` = a short beat. Re-run with `--seed 20` for a new take.
+
+The earlier Chatterbox version (with `ref/daniel_style_ref.wav`) is in the git history.

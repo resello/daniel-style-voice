@@ -1,56 +1,55 @@
 #!/usr/bin/env python3
-"""Daniel-style voiceover: a calm, deep British narrator voice, made for free.
+"""Daniel-style voiceover: a warm, deep, natural-sounding British narrator voice, made for free.
 
-The voice comes from Chatterbox (MIT licence) prompted with ref/daniel_style_ref.wav,
-a 14-second SYNTHETIC reference (made with free TTS models; no real person was recorded
-or cloned). It is NOT ElevenLabs' "Daniel" voice.
+The voice comes from Qwen3-TTS (Apache 2.0) cloning ref/natural_ref.wav, a 15-second
+SYNTHETIC reference that Qwen3-TTS VoiceDesign made from a text description (no real
+person was recorded or cloned). It is NOT ElevenLabs' "Daniel" voice.
+
+Approved sound: "7C" (VOICE OVER project, 2026-12-26).
 
 Usage:
-  python voiceover.py script.txt out.mp3 [--style light|serious] [--speed 1.07] [--no-check]
+  python voiceover.py script.txt out.mp3 [--seed 9] [--speed 1.0] [--no-check]
 
 Script rules:
-  - every line you type is its own take (long lines are split by sentence)
-  - blank line = paragraph pause, [pause] or [pause 1.2] = extra pause right there
-  - "..." inside a sentence = a short dramatic beat
-  - [chuckle] works in the light style only (use at most one, at the end of a punchline)
+  - write normally; the voice reads a whole paragraph in one go, which keeps it natural
+  - blank line = new paragraph (a short breath pause between ideas)
+  - [pause] or [pause 1.2] = an extra pause right there
+  - "..." inside a sentence = a short beat
 """
-import argparse, difflib, os, random, re, subprocess, sys, tempfile, time
+import argparse, difflib, os, re, subprocess, sys, tempfile, time
 
 import numpy as np
 import soundfile as sf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REF_WAV = os.path.join(HERE, "ref", "daniel_style_ref.wav")
+REF_WAV = os.path.join(HERE, "ref", "natural_ref.wav")
+REF_TEXT = ("Okay, so... here's the funny thing about the sea. Hmm. Everyone thinks it's just, you know, "
+            "big and blue. But honestly? It's been busy doing all sorts of things, long before any of us "
+            "were paying attention.")
+MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+TEMPERATURE = 1.0      # approved 7C setting
+SEED = 9               # approved 7C take
+CHUNK = 520            # characters per take; a paragraph up to this length is read in one go
+PARA_GAP = 0.55        # seconds between paragraphs
+THRESHOLD = 0.93       # Whisper check: re-take a chunk below this similarity
+TRIES = 3
 
-# Approved settings (VOICE OVER project, 2026-12-19)
-SERIOUS = dict(exaggeration=0.95, cfg_weight=0.45, temperature=0.85)   # "G3"
-LIGHT = dict(temperature=0.7)                                           # Turbo, approved default
-SPEED = 1.07            # the approved +7% pace
-THRESHOLD = 0.97        # Whisper check: re-take a line below this similarity
-TRIES = 4
-
-TAG_RE = re.compile(r"\[(chuckle|laugh|sigh|gasp|cough)\]", re.I)
 PAUSE_RE = re.compile(r"\[pause(?:\s+([\d.]+))?\]", re.I)
-SENT_RE = re.compile(r'.+?(?:(?<!\.)[.!?]+["\')]*(?:\s*\[(?:chuckle|laugh|sigh|gasp|cough)\])?(?=\s|$)|$)', re.I)
+SENT_RE = re.compile(r'.+?(?:(?<!\.)[.!?]+["\')]*(?=\s|$)|$)')
 
 
-def split_script(text, style):
-    """Return [(line_text, pause_after_seconds), ...]."""
+def split_script(text):
+    """Return [(chunk_text, pause_after_seconds), ...]."""
     text = text.replace("\r\n", "\n").replace("\u2026", "...")
     text = re.sub(r"[\u2018\u2019]", "'", text)
     text = re.sub(r"[\u201c\u201d]", '"', text)
-    text = re.sub(r"\[laugh\]", "[chuckle]", text, flags=re.I)  # approved: never a full laugh
-    if style != "light":
-        text = TAG_RE.sub("", text)
-    out = []  # [text, gap, locked]
-    for raw in text.split("\n"):
-        line = " ".join(raw.split())
-        if not line:
-            if out:
-                out[-1][1] = max(out[-1][1], 0.6)
+    text = re.sub(r"\[(chuckle|laugh|sigh|gasp|cough)\]", "", text, flags=re.I)
+    out = []
+    for para in re.split(r"\n\s*\n", text):
+        para = " ".join(para.split())
+        if not para:
             continue
-        locked = True
-        for tok in re.split(r"(\[pause(?:\s+[\d.]+)?\])", line, flags=re.I):
+        for tok in re.split(r"(\[pause(?:\s+[\d.]+)?\])", para, flags=re.I):
             tok = tok.strip()
             if not tok:
                 continue
@@ -58,47 +57,24 @@ def split_script(text, style):
             if m:
                 if out:
                     out[-1][1] += float(m.group(1)) if m.group(1) else 0.8
-                locked = True
                 continue
-            for s in SENT_RE.findall(tok):
-                s = s.strip()
-                if not s:
-                    continue
-                plain = TAG_RE.sub("", s)
-                words = len(plain.split())
-                gap = 0.38 if plain.rstrip("\"') ").endswith(("?", "!")) else 0.3
-                prev_words = len(TAG_RE.sub("", out[-1][0]).split()) if out else 99
-                if out and not locked and (words <= 3 or prev_words <= 3) and len(out[-1][0]) + len(s) < 220:
-                    out[-1][0] += " " + s
-                    out[-1][1] = gap
-                    continue
-                for piece in _split_long(s):
-                    out.append([piece, 0.2, False])
-                out[-1][1] = gap
-                locked = False
+            cur = ""
+            for s in [s.strip() for s in SENT_RE.findall(tok) if s.strip()]:
+                if cur and len(cur) + len(s) + 1 > CHUNK:
+                    out.append([cur, 0.35])
+                    cur = s
+                else:
+                    cur = (cur + " " + s).strip()
+            if cur:
+                out.append([cur, 0.35])
         if out:
-            out[-1][1] = max(out[-1][1], 0.3)
+            out[-1][1] = max(out[-1][1], PARA_GAP)
     if out:
         out[-1][1] = 0.4
-    return [(t, round(g, 2)) for t, g, _ in out if TAG_RE.sub("", t).strip()]
+    return [(t, round(g, 2)) for t, g in out]
 
 
-def _split_long(s, limit=260):
-    if len(s) <= limit:
-        return [s]
-    parts, cur = [], ""
-    for chunk in re.split(r"(?<=[,;:])\s+", s):
-        if cur and len(cur) + len(chunk) > limit:
-            parts.append(cur)
-            cur = chunk
-        else:
-            cur = (cur + " " + chunk).strip()
-    if cur:
-        parts.append(cur)
-    return parts
-
-
-_norm = lambda s: re.sub(r"[^a-z0-9' ]", " ", TAG_RE.sub(" ", s.lower())).split()
+_norm = lambda s: re.sub(r"[^a-z0-9' ]", " ", s.lower().replace("-", " ")).split()
 
 
 def _trim(x, sr):
@@ -106,59 +82,54 @@ def _trim(x, sr):
     idx = np.where(np.abs(x) > thr)[0]
     if idx.size == 0:
         return x
-    return x[max(0, idx[0] - int(sr * 0.03)): idx[-1] + int(sr * 0.08)]
+    return x[max(0, idx[0] - int(sr * 0.03)): idx[-1] + int(sr * 0.12)]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("script")
     ap.add_argument("out")
-    ap.add_argument("--style", choices=["light", "serious"], default="light")
-    ap.add_argument("--speed", type=float, default=SPEED)
+    ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--no-check", action="store_true", help="skip the Whisper re-take check (faster)")
-    ap.add_argument("--seed", type=int, default=100)
+    ap.add_argument("--seed", type=int, default=SEED)
     a = ap.parse_args()
 
-    import torch, torchaudio as ta
+    import torch
+    from qwen_tts import Qwen3TTSModel
     torch.set_num_threads(max(1, os.cpu_count() or 4))
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    lines = split_script(open(a.script, encoding="utf-8").read(), a.style)
-    if not lines:
+    gpu = torch.cuda.is_available()
+    chunks = split_script(open(a.script, encoding="utf-8").read())
+    if not chunks:
         sys.exit("Script is empty.")
-    print(f"{len(lines)} lines, style={a.style}, device={dev}", flush=True)
+    print(f"{len(chunks)} takes, device={'cuda' if gpu else 'cpu'}", flush=True)
 
-    if a.style == "light":
-        from chatterbox.tts_turbo import ChatterboxTurboTTS
-        model = ChatterboxTurboTTS.from_pretrained(device=dev)
-        gen = lambda t: model.generate(t, audio_prompt_path=REF_WAV, norm_loudness=False, **LIGHT)
-    else:
-        from chatterbox.tts import ChatterboxTTS
-        model = ChatterboxTTS.from_pretrained(device=dev)
-        gen = lambda t: model.generate(t, audio_prompt_path=REF_WAV, **SERIOUS)
+    model = Qwen3TTSModel.from_pretrained(MODEL, device_map="cuda:0" if gpu else "cpu",
+                                          dtype=torch.bfloat16 if gpu else torch.float32)
+    prompt = model.create_voice_clone_prompt(ref_audio=REF_WAV, ref_text=REF_TEXT, x_vector_only_mode=False)
     whisper = None
     if not a.no_check:
         from faster_whisper import WhisperModel
         whisper = WhisperModel("base.en", device="cpu", compute_type="int8")
 
-    sr, parts, t0 = model.sr, [], time.time()
-    rnd = random.Random(a.seed)
-    for i, (text, gap) in enumerate(lines):
+    parts, sr, t0 = [], 24000, time.time()
+    for i, (text, gap) in enumerate(chunks):
         best = None
         for t in range(TRIES if whisper else 1):
             torch.manual_seed(a.seed + i * 7 + t)
-            x = gen(text).squeeze().detach().cpu().numpy().astype(np.float32)
+            w, sr = model.generate_voice_clone(text=text, language="English", voice_clone_prompt=prompt,
+                                               temperature=TEMPERATURE)
+            x = np.asarray(w[0], dtype=np.float32)
             score = 1.0
             if whisper:
-                a16 = ta.functional.resample(torch.from_numpy(x).unsqueeze(0), sr, 16000).squeeze().numpy()
-                heard = " ".join(s.text for s in whisper.transcribe(a16.astype(np.float32))[0])
+                import librosa
+                heard = " ".join(s.text for s in whisper.transcribe(librosa.resample(x, orig_sr=sr, target_sr=16000))[0])
                 score = difflib.SequenceMatcher(None, _norm(text), _norm(heard)).ratio()
             if best is None or score > best[1]:
                 best = (x, score)
             if score >= THRESHOLD:
                 break
-        print(f"[{i + 1}/{len(lines)}] score {best[1]:.2f} ({t + 1} take{'s' if t else ''}): {text}", flush=True)
-        parts.append(_trim(best[0], sr))
-        parts.append(np.zeros(int(sr * gap * rnd.uniform(0.88, 1.12)), dtype=np.float32))
+        print(f"[{i + 1}/{len(chunks)}] score {best[1]:.2f} ({t + 1} take{'s' if t else ''}): {text[:70]}", flush=True)
+        parts += [_trim(best[0], sr), np.zeros(int(sr * gap), dtype=np.float32)]
 
     with tempfile.TemporaryDirectory() as td:
         wav = os.path.join(td, "raw.wav")
@@ -166,9 +137,8 @@ def main():
         af = []
         if abs(a.speed - 1.0) > 0.001:
             af.append(f"atempo={max(0.5, min(2.0, a.speed)):.3f}")
-        af += ["highpass=f=60", "equalizer=f=180:t=q:w=1.2:g=1.5",
-               "acompressor=threshold=-20dB:ratio=2.5:attack=8:release=120",
-               "loudnorm=I=-16:TP=-1.5:LRA=11"]
+        af += ["highpass=f=60", "acompressor=threshold=-20dB:ratio=2:attack=20:release=200",
+               "loudnorm=I=-16:TP=-1.5"]
         ff = "ffmpeg"
         try:
             import imageio_ffmpeg
